@@ -2,13 +2,20 @@
 # 步驟與 CI 完全對齊：版本/衝突驗證 -> 建置+完整測試+打包 -> SHA256/資產檢查 -> 建 tag -> 推送 -> GitHub Release。
 # 恢復 CI 發布：把 release.yml 的 push: tags: ['v*'] 觸發加回即可。
 # 前置：gh 已登入、rust 1.97.1、7z、ffmpeg、~/.tauri/roudamix.key。
-# 密碼輸入：本機主控台的遮罩輸入（Read-Host -AsSecureString）會被吃掉（實測），
-# 因此預設改從剪貼簿讀取：先把密碼複製到剪貼簿再執行；或用 -KeyPassword 傳入。
+# 版本：-Bump patch|minor|major 從最新 v* tag 推出下一個版本；或用 -Version 指定（兩者不可併用）。
+# 密碼來源（依序）：-KeyPassword、環境變數 ROUDAMIX_KEY_PASSWORD、DPAPI 加密檔
+# （%LOCALAPPDATA%\RoudaMix\signing.cred，用 scripts/store-signing-password.ps1 設定），
+# 最後才退回剪貼簿（會警告：任何程式與 Win+V 剪貼簿歷史都讀得到）。
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$Version,
-    # 簽章金鑰密碼。本機主控台的遮罩輸入不可靠，預設從剪貼簿讀；也可用 -KeyPassword 傳入。
+    # 明確指定版本（例如 0.1.68）。與 -Bump 不可併用。
+    [string]$Version,
+    # 從最新 v* tag 自動遞增版本號。
+    [ValidateSet('patch', 'minor', 'major')][string]$Bump,
+    # 簽章金鑰密碼。相容保留；命令列參數會出現在行程清單，不建議，優先用 DPAPI store。
     [securestring]$KeyPassword,
+    # 簽章密碼 DPAPI 檔位置；僅供測試覆寫，正常不需指定。
+    [string]$CredentialPath = (Join-Path $env:LOCALAPPDATA 'RoudaMix/signing.cred'),
     # 保留為 GitHub 草稿 release，先檢查下載檔案再手動公開。
     [switch]$Draft,
     # 緊急時略過完整測試（不建議；正式發布應保留測試門檻）。
@@ -23,6 +30,72 @@ $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Run this script with pwsh (PowerShell 7): pwsh -NoProfile -File scripts/release-local.ps1 ...' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location -LiteralPath $repoRoot
+
+if ($Version -and $Bump) { throw 'Use either -Version or -Bump, not both.' }
+if (-not $Version -and -not $Bump) {
+    throw 'Specify the release version: -Bump patch|minor|major (next version from the latest v* tag), or -Version <x.y.z>.'
+}
+
+# 從最新語意版本 tag（v*）推出下一個版本；版本寫入哪些檔案仍由 release.py prepare 決定。
+function Get-NextReleaseVersion {
+    param([Parameter(Mandatory = $true)][string]$Level)
+    $raw = @(git tag --list 'v*')
+    if ($LASTEXITCODE -ne 0) { throw 'git tag failed' }
+    $versions = @($raw | ForEach-Object {
+            if ($_ -match '^v(\d+)\.(\d+)\.(\d+)$') {
+                [version]('{0}.{1}.{2}' -f $Matches[1], $Matches[2], $Matches[3])
+            }
+        })
+    if ($versions.Count -eq 0) { throw 'No v<major>.<minor>.<patch> tags found; pass -Version explicitly.' }
+    $latest = $versions | Sort-Object | Select-Object -Last 1
+    switch ($Level) {
+        'patch' { return '{0}.{1}.{2}' -f $latest.Major, $latest.Minor, ($latest.Build + 1) }
+        'minor' { return '{0}.{1}.0' -f $latest.Major, ($latest.Minor + 1) }
+        'major' { return '{0}.0.0' -f ($latest.Major + 1) }
+    }
+}
+
+# 簽章密碼來源鏈：-KeyPassword > ROUDAMIX_KEY_PASSWORD > DPAPI store > 剪貼簿。
+# 明文只在呼叫端存進 bundler 用的 env；任何分支都不得印出密碼。
+function Resolve-SigningPassword {
+    param(
+        [securestring]$KeyPassword,
+        [string]$CredentialPath
+    )
+    if ($KeyPassword) {
+        Write-Warning '-KeyPassword is visible in the process command line; prefer scripts/store-signing-password.ps1 (DPAPI store).'
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($KeyPassword)
+        try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+        if (-not [string]::IsNullOrEmpty($plain)) { return $plain }
+    }
+    if (-not [string]::IsNullOrEmpty($env:ROUDAMIX_KEY_PASSWORD)) {
+        Write-Host 'Using signing password from ROUDAMIX_KEY_PASSWORD.'
+        return $env:ROUDAMIX_KEY_PASSWORD
+    }
+    if (Test-Path -LiteralPath $CredentialPath) {
+        Add-Type -AssemblyName System.Security
+        $bytes = [Security.Cryptography.ProtectedData]::Unprotect(
+            [IO.File]::ReadAllBytes($CredentialPath), $null,
+            [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        try { $plain = [Text.Encoding]::UTF8.GetString($bytes) }
+        finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+        if (-not [string]::IsNullOrEmpty($plain)) {
+            Write-Host "Using signing password from DPAPI store: $CredentialPath"
+            return $plain
+        }
+    }
+    Write-Warning 'Reading the signing password from the clipboard. Any program, and the Windows clipboard history (Win+V), can read it; clear the clipboard afterwards. Prefer scripts/store-signing-password.ps1.'
+    # 本機主控台會吃掉遮罩輸入（實測：masked length=0, plain=3），只剩剪貼簿這條後備；
+    # 僅去除結尾換行（複製時常見），不動其他字元。讀完立即清空剪貼簿減少殘留。
+    $clip = (Get-Clipboard | Out-String) -replace '[\r\n]+$', ''
+    # PS 5.1 的 Set-Clipboard 拒絕空字串（ ArgumentNullException ），改放單一空白。
+    Set-Clipboard -Value ' '
+    if ([string]::IsNullOrEmpty($clip)) {
+        throw 'No signing password available. Run: pwsh -NoProfile -File scripts/store-signing-password.ps1, or set ROUDAMIX_KEY_PASSWORD, or copy the password to the clipboard.'
+    }
+    return $clip
+}
 
 function Invoke-ReleaseCommand {
     param([string]$Command, [string[]]$Arguments)
@@ -58,6 +131,11 @@ function Test-CommandResult {
 # --- 前置檢查 ---
 foreach ($tool in @('git', 'gh', 'node', 'npm', 'cmake', 'python', 'cargo', '7z')) { Assert-Tool $tool }
 if (-not $SkipTests) { Assert-Tool 'ffmpeg' }
+
+if ($Bump) {
+    $Version = Get-NextReleaseVersion -Level $Bump
+    Write-Host "Bump $Bump from the latest v* tag: $Version"
+}
 
 # 本機 engine/build 若以不同產生器平台配置過（例如預設 Win32），與 CI 同步的 -A x64 不符，
 # cmake 會拒絕重新配置。偵測到不符時移除過期快取（純建置產物，可安全重建）。
@@ -153,26 +231,9 @@ if ($ValidateOnly) {
 
 # --- 建置 + 完整測試 + 打包（= CI build job 的 Test, build portable... 步驟）---
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content -LiteralPath $keyPath -Raw
-$plainKeyPassword = $null
-if ($KeyPassword) {
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($KeyPassword)
-    try { $plainKeyPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-}
-if ([string]::IsNullOrEmpty($plainKeyPassword)) {
-    # 本機主控台會吃掉遮罩輸入（實測：masked length=0, plain=3），改讀剪貼簿；
-    # 僅去除結尾換行（複製時常見），不動其他字元。讀完立即清空剪貼簿減少殘留。
-    Write-Host 'KeyPassword not provided/empty; reading password from clipboard...'
-    $clip = Get-Clipboard | Out-String
-    $plainKeyPassword = $clip -replace '[\r\n]+$', ''
-    # PS 5.1 的 Set-Clipboard 拒絕空字串（ ArgumentNullException ），改放單一空白。
-    Set-Clipboard -Value ' '
-}
-if ([string]::IsNullOrEmpty($plainKeyPassword)) {
-    throw 'No signing password: copy it to the clipboard first, or pass -KeyPassword.'
-}
+$plainKeyPassword = Resolve-SigningPassword -KeyPassword $KeyPassword -CredentialPath $CredentialPath
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $plainKeyPassword
-Remove-Variable plainKeyPassword, clip -ErrorAction SilentlyContinue
+Remove-Variable plainKeyPassword -ErrorAction SilentlyContinue
 # Fail fast on a wrong key password: probe-sign a temp file via the same env vars the
 # bundler uses, instead of discovering the wrong password minutes into the build.
 # stdin=NUL so tauri can never fall back to an interactive prompt here; stdout to NUL
