@@ -67,6 +67,12 @@ export interface Track {
   output: TrackOutput | null;
   gain: number; // 線性 [0,4]
   mute: boolean;
+  /** app capture 監聽路徑乘上系統音量（Windows 主音量 × 該 app session） */
+  followSystemVolume?: boolean;
+  /** 現行跟隨增益（engine 實測值;1 = 未跟隨或原始電平） */
+  systemVolumeGain?: number;
+  /** null = 尚未擷取（engine 未跑）/ 未啟動 capture */
+  systemVolumeAvailable?: boolean | null;
   plugins: RackSlot[];
   /** P1-H:telemetry strip 預算內有錶(false = 錶不可用,非靜音) */
   metered?: boolean;

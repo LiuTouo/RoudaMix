@@ -146,6 +146,11 @@ void Router::set_editor_command_target(HWND target) {
     host_attached_ = true;
 }
 
+void Router::set_system_volume_changed_callback(
+    std::function<void(std::uint32_t)> callback) {
+    engine_.set_system_volume_cb(std::move(callback));
+}
+
 void Router::set_capture_failed_callback(
     std::function<void(std::uint32_t)> callback) {
     std::lock_guard<std::mutex> lock(engine_mutex_);
@@ -624,7 +629,8 @@ Router::Outcome Router::handle_track_remove(const TrackIdRequest& request) {
 
 Router::Outcome Router::handle_track_set(const TrackSetRequest& request) {
     if (auto fail = engine_.track_set(request.track_id, request.name, request.color,
-                                      request.gain, request.mute))
+                                      request.gain, request.mute,
+                                      request.follow_system_volume))
         return failure(std::move(*fail));
     return success({{"tracks", session::tracks_json(engine_)}}, Effect::kDirty);
 }
@@ -693,6 +699,7 @@ Router::Outcome Router::handle_duplicate_track(const TrackIdRequest& request) {
     const std::uint32_t color = src->color;
     const float gain = src->gain;
     const bool mute = src->mute;
+    const bool follow_system_volume = src->follow_system_volume;
     const OutputLatencyPolicy policy = src->latency_policy;
     const TrackSource source = src->source;
     const TrackOutput output = src->output;
@@ -733,7 +740,7 @@ Router::Outcome Router::handle_duplicate_track(const TrackIdRequest& request) {
     // 失敗即整軌回滾(track_remove 收 capture/editor 並清懸空引用),引擎狀態
     // 回到指令前,錯誤回覆不需另外推 status
     std::optional<Failure> fail =
-        engine_.track_set(new_id, std::nullopt, std::nullopt, gain, mute);
+        engine_.track_set(new_id, std::nullopt, std::nullopt, gain, mute, follow_system_volume);
     // latency policy 只對 output 軌合法(engine 端拒絕其他軌種)
     if (!fail && kind == TrackKind::kOutput)
         fail = engine_.track_set_output_latency_policy(new_id, policy);
@@ -1154,6 +1161,11 @@ void Router::handle_host_command(const EditorHostCmd& command) {
 void Router::handle_track_failed(std::uint32_t track_id) {
     std::lock_guard<std::mutex> lock(engine_mutex_);
     engine_.handle_track_failed(track_id);
+    publish_effect(Effect::kStatus);
+}
+
+void Router::handle_system_volume_changed(std::uint32_t) {
+    std::lock_guard<std::mutex> lock(engine_mutex_);
     publish_effect(Effect::kStatus);
 }
 

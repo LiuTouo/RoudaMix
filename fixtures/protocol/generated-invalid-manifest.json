@@ -75,7 +75,8 @@
         "name",
         "color",
         "gain",
-        "mute"
+        "mute",
+        "followSystemVolume"
       ]
     },
     "track_set_source": {

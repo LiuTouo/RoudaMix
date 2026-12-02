@@ -28,11 +28,14 @@ namespace rmx {
 class AppCapture final {
 public:
     using FailCallback = std::function<void()>;
+    using VolumeCallback = std::function<void()>;
 
     // 啟動(阻塞);失敗回 nullptr,failure 帶分類與原因(本層自行分類,
     // activation/format/init 失敗 = unsupported_windows)
     static std::shared_ptr<AppCapture> create(std::uint32_t pid, std::uint32_t dst_rate,
-                                              FailCallback on_fail, Failure& failure);
+                                              FailCallback on_fail,
+                                              VolumeCallback on_system_volume,
+                                              Failure& failure);
     ~AppCapture();
     void stop() noexcept;
 
@@ -43,6 +46,12 @@ public:
 
     [[nodiscard]] bool failed() const noexcept { return failed_.load(std::memory_order_acquire); }
     [[nodiscard]] const std::string& pump_error() const noexcept { return pump_error_; }
+    [[nodiscard]] float system_gain() const noexcept {
+        return system_gain_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] bool system_gain_ok() const noexcept {
+        return system_gain_ok_.load(std::memory_order_relaxed);
+    }
 
 private:
     AppCapture() = default;
@@ -57,8 +66,12 @@ private:
     void* target_process_{nullptr};
     std::atomic<bool> running_{false};
     std::atomic<bool> failed_{false};
+    std::atomic<float> system_gain_{1.0F};
+    std::atomic<bool> system_gain_ok_{false};
+    std::uint32_t pid_{0};
     std::string pump_error_;
     FailCallback on_fail_;
+    VolumeCallback on_system_volume_;
     std::thread pump_thread_;
     // 以下只屬 pump thread(create 建好後移交,quit 時 pump 自己收)
     void* audio_client_{nullptr};    // IAudioClient*

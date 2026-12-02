@@ -191,3 +191,70 @@ describe("輸入軌系統輸出快速勾選", () => {
     expect(checkboxes()).toHaveLength(3); // fx 軌:監聽/串流仍在 popup
   });
 });
+
+describe("app 軌監聽提示", () => {
+  const appFixtures = () => [
+    track(1, "音樂", "app"),
+    { ...track(3, "監聽", "output"), systemRole: "monitor" as const },
+    { ...track(4, "串流", "output"), systemRole: "stream" as const },
+  ];
+  const warn = () => document.querySelector(".monitor-warn");
+  const sysBoxes = () => quickBoxes().filter((input) => !input.classList.contains("follow-volume"));
+
+  it("app 軌預設不監聽時沒有提示", () => {
+    show(appFixtures());
+    expect(sysBoxes().map((input) => input.checked)).toEqual([false, false]);
+    expect(warn()).toBeNull();
+  });
+
+  it("app 軌開啟監聽後顯示延遲差梳狀濾波提示，關閉即消失", async () => {
+    show(appFixtures());
+    await checkQuick(0, true);
+    expect(command.mock.calls.at(-1)).toEqual(["track_set_dests", { trackId: 1, dests: [3] }]);
+    expect(warn()?.textContent).toContain("梳狀濾波");
+    await checkQuick(0, false);
+    expect(warn()).toBeNull();
+  });
+
+  it("mic 軌監聽不顯示 app 來源提示", () => {
+    show(systemFixtures());
+    expect(quickBoxes()[0].checked).toBe(true);
+    expect(warn()).toBeNull();
+  });
+});
+
+describe("app 軌跟隨系統音量", () => {
+  const appFixtures = (available: boolean | null = null) => [
+    { ...track(1, "音樂", "app"), systemVolumeAvailable: available },
+    { ...track(3, "監聽", "output"), systemRole: "monitor" as const },
+  ];
+  const followBox = () => document.querySelector<HTMLInputElement>(".follow-volume")!;
+  const followOff = () => document.querySelector(".follow-off");
+
+  it("預設開啟；取消勾選送出 followSystemVolume=false", async () => {
+    show(appFixtures());
+    expect(followBox().checked).toBe(true);
+    followBox().checked = false;
+    followBox().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(command.mock.calls.at(-1)).toEqual(["track_set", { trackId: 1, followSystemVolume: false }]);
+  });
+
+  it("讀不到系統音量時顯示未跟隨", () => {
+    show(appFixtures(false));
+    expect(followOff()?.textContent).toContain("未跟隨");
+  });
+
+  it("關閉跟隨時不顯示未跟隨；讀得到音量也不顯示", () => {
+    show([{ ...track(1, "音樂", "app"), followSystemVolume: false, systemVolumeAvailable: false },
+      { ...track(3, "監聽", "output"), systemRole: "monitor" as const }]);
+    expect(followOff()).toBeNull();
+    show(appFixtures(true));
+    expect(followOff()).toBeNull();
+  });
+
+  it("mic 軌沒有跟隨開關", () => {
+    show(systemFixtures());
+    expect(followBox()).toBeNull();
+  });
+});

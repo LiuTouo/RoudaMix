@@ -145,6 +145,7 @@ struct TrackNode {
     TrackOutput output;
     float gain{1.0F};  // 線性乘數 [0,4];post-fader(chain 後、dest sum 前)
     bool mute{};
+    bool follow_system_volume{true};  // app capture 監聽路徑乘上系統音量(串流不套)
     // build_graph 解析(control 面、拿 ASIO scratch map 比對):pair 兩聲道在
     // block.inputs/outputs 的位置;-1 = 該 channel 沒建(靜音/不送)
     std::int32_t src_l{-1}, src_r{-1};

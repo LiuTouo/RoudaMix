@@ -102,6 +102,9 @@ public:
     void set_capture_failed_cb(std::function<void(std::uint32_t)> cb) {
         capture_failed_cb_ = std::move(cb);
     }
+    void set_system_volume_cb(std::function<void(std::uint32_t)> cb) {
+        system_volume_cb_ = std::move(cb);
+    }
     void set_latency_changed_cb(std::function<void(std::uint32_t, bool)> cb) {
         latency_changed_cb_ = std::move(cb);
     }
@@ -133,7 +136,8 @@ public:
     std::optional<Failure> track_remove(std::uint32_t track_id);
     std::optional<Failure> track_set(std::uint32_t track_id, std::optional<std::string> name,
                                      std::optional<std::uint32_t> color,
-                                     std::optional<float> gain, std::optional<bool> mute);
+                                     std::optional<float> gain, std::optional<bool> mute,
+                                     std::optional<bool> follow_system_volume = std::nullopt);
     std::optional<Failure> track_set_output_latency_policy(std::uint32_t track_id,
                                                            OutputLatencyPolicy policy);
     std::optional<Failure> track_set_source(std::uint32_t track_id, const TrackSource& source);
@@ -320,6 +324,7 @@ private:
     void stop_mic(TrackNode& t) noexcept;
     void stop_mics() noexcept;
     std::function<void(std::uint32_t)> capture_failed_cb_;
+    std::function<void(std::uint32_t)> system_volume_cb_;
     std::function<void(std::uint32_t, bool)> latency_changed_cb_;
     // ASIO / WASAPI master 共用查詢(以 clock_ 分流;避免分支撒滿呼叫點)
     [[nodiscard]] bool stream_running() const noexcept;

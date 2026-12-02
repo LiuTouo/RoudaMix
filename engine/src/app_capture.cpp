@@ -2,12 +2,15 @@
 
 #include "pcm_convert.hpp"
 #include "rt_thread.hpp"
+#include "system_volume.hpp"
 
 #define PSAPI_VERSION 1  // K32* 進 kernel32,免鏈 psapi.lib
 #include <windows.h>
 
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
+#include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <mmreg.h>
 #include <psapi.h>
@@ -122,10 +125,123 @@ private:
     HRESULT hr_ = E_FAIL;
 };
 
+class SystemVolumeReader final {
+public:
+    explicit SystemVolumeReader(std::uint32_t pid) noexcept : pid_(pid) {}
+    ~SystemVolumeReader() { release(); }
+
+    SystemVolumeRead read() noexcept {
+        SystemVolumeRead out;
+        if (!ensure_endpoint()) return out;
+        float master = 1.0F;
+        BOOL master_mute = FALSE;
+        if (FAILED(endpoint_volume_->GetMasterVolumeLevelScalar(&master)) ||
+            FAILED(endpoint_volume_->GetMute(&master_mute))) {
+            release();
+            return out;
+        }
+        if (!ensure_session()) return out;
+        float session = 1.0F;
+        BOOL session_mute = FALSE;
+        if (FAILED(session_volume_->GetMasterVolume(&session)) ||
+            FAILED(session_volume_->GetMute(&session_mute))) {
+            release_session();
+            return out;
+        }
+        out.ok = true;
+        out.master = master;
+        out.master_mute = master_mute != FALSE;
+        out.session = session;
+        out.session_mute = session_mute != FALSE;
+        return out;
+    }
+
+    void release() noexcept {
+        release_session();
+        if (endpoint_volume_ != nullptr) {
+            endpoint_volume_->Release();
+            endpoint_volume_ = nullptr;
+        }
+        if (device_ != nullptr) {
+            device_->Release();
+            device_ = nullptr;
+        }
+        if (enumerator_ != nullptr) {
+            enumerator_->Release();
+            enumerator_ = nullptr;
+        }
+    }
+
+private:
+    bool ensure_endpoint() noexcept {
+        if (endpoint_volume_ != nullptr) return true;
+        release();
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                    __uuidof(IMMDeviceEnumerator),
+                                    reinterpret_cast<void**>(&enumerator_))))
+            return false;
+        if (FAILED(enumerator_->GetDefaultAudioEndpoint(eRender, eMultimedia, &device_)))
+            return false;
+        return SUCCEEDED(device_->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                                           reinterpret_cast<void**>(&endpoint_volume_)));
+    }
+
+    void release_session() noexcept {
+        if (session_volume_ != nullptr) {
+            session_volume_->Release();
+            session_volume_ = nullptr;
+        }
+        if (session_manager_ != nullptr) {
+            session_manager_->Release();
+            session_manager_ = nullptr;
+        }
+    }
+
+    bool ensure_session() noexcept {
+        if (session_volume_ != nullptr) return true;
+        release_session();
+        if (device_ == nullptr) return false;
+        if (FAILED(device_->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                                     reinterpret_cast<void**>(&session_manager_))))
+            return false;
+        IAudioSessionEnumerator* list = nullptr;
+        if (FAILED(session_manager_->GetSessionEnumerator(&list)) || list == nullptr)
+            return false;
+        int count = 0;
+        if (SUCCEEDED(list->GetCount(&count))) {
+            for (int i = 0; i < count && session_volume_ == nullptr; ++i) {
+                IAudioSessionControl* control = nullptr;
+                if (FAILED(list->GetSession(i, &control)) || control == nullptr) continue;
+                IAudioSessionControl2* control2 = nullptr;
+                if (SUCCEEDED(control->QueryInterface(
+                        __uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&control2)))) {
+                    DWORD pid = 0;
+                    if (SUCCEEDED(control2->GetProcessId(&pid)) && pid == pid_)
+                        (void)control2->QueryInterface(__uuidof(ISimpleAudioVolume),
+                                                       reinterpret_cast<void**>(&session_volume_));
+                    control2->Release();
+                }
+                control->Release();
+            }
+        }
+        list->Release();
+        return session_volume_ != nullptr;
+    }
+
+    std::uint32_t pid_{0};
+    IMMDeviceEnumerator* enumerator_{nullptr};
+    IMMDevice* device_{nullptr};
+    IAudioEndpointVolume* endpoint_volume_{nullptr};
+    IAudioSessionManager2* session_manager_{nullptr};
+    ISimpleAudioVolume* session_volume_{nullptr};
+};
+
 }  // namespace
 
 std::shared_ptr<AppCapture> AppCapture::create(std::uint32_t pid, std::uint32_t dst_rate,
-                                               FailCallback on_fail, Failure& failure) {
+                                               FailCallback on_fail,
+                                               VolumeCallback on_system_volume,
+                                               Failure& failure) {
     // activation 參數:目標程序樹 loopback(本 SDK 形態 = DWORD TargetProcessId)
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
@@ -163,8 +279,10 @@ std::shared_ptr<AppCapture> AppCapture::create(std::uint32_t pid, std::uint32_t 
 
     auto cap = std::shared_ptr<AppCapture>(new AppCapture());
     cap->dst_rate_ = dst_rate;
+    cap->pid_ = pid;
     cap->target_process_ = OpenProcess(SYNCHRONIZE, FALSE, pid);
     cap->on_fail_ = std::move(on_fail);
+    cap->on_system_volume_ = std::move(on_system_volume);
 
     // mix format:process loopback 虛擬裝置不供 GetMixFormat — 用預設 render
     // 裝置的 mix format(MS ApplicationLoopback 樣式)
@@ -291,7 +409,27 @@ void AppCapture::pump() {
     std::string device_error_msg;
     std::vector<float> scratch;
     auto target = static_cast<HANDLE>(target_process_);
+    SystemVolumeReader volume(pid_);
+    std::uint64_t next_volume_poll = 0;
+    float last_gain = -1.0F;
+    bool last_gain_ok = false;
+    bool gain_published = false;
     while (running_.load(std::memory_order_acquire)) {
+        const auto now = GetTickCount64();
+        if (now >= next_volume_poll) {
+            next_volume_poll = now + 200;
+            const SystemVolumeRead sample = volume.read();
+            const float gain = system_volume_gain(sample);
+            system_gain_.store(gain, std::memory_order_relaxed);
+            system_gain_ok_.store(sample.ok, std::memory_order_relaxed);
+            if (on_system_volume_ &&
+                (!gain_published || gain != last_gain || sample.ok != last_gain_ok)) {
+                gain_published = true;
+                last_gain = gain;
+                last_gain_ok = sample.ok;
+                on_system_volume_();
+            }
+        }
         // 程序驗活:loopback 裝置在目標死後常只送靜音 buffer 不報錯 —— 每輪查
         // (signaled handle = 程序已終止;OpenProcess 法會被 activation 持有的
         // handle 欺騙)
@@ -335,6 +473,7 @@ void AppCapture::pump() {
     CloseHandle(ev);
     if (target != nullptr) CloseHandle(target);
     target_process_ = nullptr;
+    volume.release();
     CoUninitialize();
 
     if (device_error && running_.load(std::memory_order_acquire) == false) {

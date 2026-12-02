@@ -48,10 +48,12 @@ public:
     void idle_reap();
     void set_editor_command_target(HWND target);
     void set_capture_failed_callback(std::function<void(std::uint32_t)> callback);
+    void set_system_volume_changed_callback(std::function<void(std::uint32_t)> callback);
     void set_latency_changed_callback(
         std::function<void(std::uint32_t, bool)> callback);
     void handle_host_command(const EditorHostCmd& command);
     void handle_track_failed(std::uint32_t track_id);
+    void handle_system_volume_changed(std::uint32_t track_id);
     void handle_latency_changed(std::uint32_t instance_id, bool monitor_shadow);
     void shutdown();
 

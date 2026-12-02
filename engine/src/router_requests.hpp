@@ -70,6 +70,7 @@ struct TrackSet {
     std::optional<std::uint32_t> color;
     std::optional<float> gain;
     std::optional<bool> mute;
+    std::optional<bool> follow_system_volume;
 
     explicit TrackSet(const nlohmann::json& payload)
         : track_id(payload.at("trackId").get<std::uint32_t>()) {
@@ -77,6 +78,8 @@ struct TrackSet {
         if (payload.contains("color")) color = payload.at("color").get<std::uint32_t>();
         if (payload.contains("gain")) gain = payload.at("gain").get<float>();
         if (payload.contains("mute")) mute = payload.at("mute").get<bool>();
+        if (payload.contains("followSystemVolume"))
+            follow_system_volume = payload.at("followSystemVolume").get<bool>();
     }
 };
 

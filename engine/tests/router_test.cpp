@@ -138,6 +138,144 @@ const nlohmann::json* find_reply(const std::vector<nlohmann::json>& frames,
     return nullptr;
 }
 
+const nlohmann::json* find_track_named(const nlohmann::json& tracks, const char* name) {
+    for (const auto& track : tracks) {
+        if (track.value("name", std::string{}) == name) return &track;
+    }
+    return nullptr;
+}
+
+std::uint32_t monitor_track_id(const nlohmann::json& tracks) {
+    for (const auto& track : tracks) {
+        if (track.value("systemRole", std::string{}) == "monitor")
+            return track.at("trackId").get<std::uint32_t>();
+    }
+    return 0;
+}
+
+void app_track_defaults_to_unmonitored() {
+    rmx::Router router;
+    std::vector<nlohmann::json> frames;
+    router.connect(1, [&](const nlohmann::json& frame) { frames.push_back(frame); });
+    frames.clear();
+
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 501,
+                                                 "ensure_system_outputs",
+                                                 nlohmann::json::object()});
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 502, "track_add",
+                                                 {{"kind", "app"}, {"name", "App Default"}}});
+
+    const auto* added = find_reply(frames, 502);
+    if (added == nullptr) {
+        std::fprintf(stderr, "FAIL: app track_add reply is missing\n");
+        ++failures;
+        return;
+    }
+    const auto& tracks = added->at("result").at("tracks");
+    const auto* app = find_track_named(tracks, "App Default");
+    if (app == nullptr || monitor_track_id(tracks) == 0) {
+        std::fprintf(stderr, "FAIL: new app track or monitor output is missing\n");
+        ++failures;
+        return;
+    }
+    expect_equal(app->at("dests"), nlohmann::json::array(),
+                 "new app track starts with monitor routing off");
+}
+
+void session_load_keeps_stored_monitor_routing() {
+    const auto session_path = fs::temp_directory_path() /
+                              ("roudamix-monitor-default-" +
+                               std::to_string(GetCurrentProcessId()) + ".rmsession");
+    std::error_code ignored;
+    fs::remove(session_path, ignored);
+
+    rmx::Router router;
+    std::vector<nlohmann::json> frames;
+    router.connect(1, [&](const nlohmann::json& frame) { frames.push_back(frame); });
+    frames.clear();
+
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 601,
+                                                 "ensure_system_outputs",
+                                                 nlohmann::json::object()});
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 602, "track_add",
+                                                 {{"kind", "app"}, {"name", "Routed"}}});
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 603, "track_add",
+                                                 {{"kind", "app"}, {"name", "Unrouted"}}});
+    const auto* ensured = find_reply(frames, 601);
+    const auto* routed = find_reply(frames, 602);
+    if (ensured == nullptr || routed == nullptr) {
+        std::fprintf(stderr, "FAIL: monitor routing setup replies are missing\n");
+        ++failures;
+        return;
+    }
+    const auto monitor = monitor_track_id(ensured->at("result").at("tracks"));
+    const auto routed_id = routed->at("result").at("trackId").get<std::uint32_t>();
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 604, "track_set_dests",
+                                                 {{"trackId", routed_id}, {"dests", {monitor}}}});
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 605, "save_session",
+                                                 {{"path", session_path.string()}}});
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 606, "load_session",
+                                                 {{"path", session_path.string()}}});
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 607, "get_snapshot",
+                                                 nlohmann::json::object()});
+
+    const auto* snapshot = find_reply(frames, 607);
+    if (snapshot == nullptr || !snapshot->at("ok").get<bool>()) {
+        std::fprintf(stderr, "FAIL: get_snapshot after load_session is missing\n");
+        ++failures;
+        fs::remove(session_path, ignored);
+        return;
+    }
+    const auto& loaded = snapshot->at("result").at("snapshot").at("tracks");
+    const auto loaded_monitor = monitor_track_id(loaded);
+    const auto* routed_loaded = find_track_named(loaded, "Routed");
+    const auto* unrouted_loaded = find_track_named(loaded, "Unrouted");
+    if (loaded_monitor == 0 || routed_loaded == nullptr || unrouted_loaded == nullptr) {
+        std::fprintf(stderr, "FAIL: reloaded tracks are missing\n");
+        ++failures;
+        fs::remove(session_path, ignored);
+        return;
+    }
+    expect_equal(routed_loaded->at("dests"), nlohmann::json::array({loaded_monitor}),
+                 "load_session keeps an app track stored as monitored");
+    expect_equal(unrouted_loaded->at("dests"), nlohmann::json::array(),
+                 "load_session keeps an app track stored as unmonitored");
+    fs::remove(session_path, ignored);
+}
+
+void track_set_follow_system_volume_round_trips() {
+    rmx::Router router;
+    std::vector<nlohmann::json> frames;
+    router.connect(1, [&](const nlohmann::json& frame) { frames.push_back(frame); });
+    frames.clear();
+
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 701, "track_add",
+                                                 {{"kind", "app"}, {"name", "Follow"}}});
+    const auto* added = find_reply(frames, 701);
+    if (added == nullptr) {
+        std::fprintf(stderr, "FAIL: follow volume setup reply is missing\n");
+        ++failures;
+        return;
+    }
+    const auto track_id = added->at("result").at("trackId").get<std::uint32_t>();
+    const auto* created = find_track_named(added->at("result").at("tracks"), "Follow");
+    expect_equal(created != nullptr && created->at("followSystemVolume") == true, true,
+                 "new app track follows system volume");
+
+    (void)router.dispatch_guarded(1, rmx::Command{rmx::kProtocolVersion, 702, "track_set",
+                                                 {{"trackId", track_id},
+                                                  {"followSystemVolume", false}}});
+    const auto* set = find_reply(frames, 702);
+    if (set == nullptr || !set->at("ok").get<bool>()) {
+        std::fprintf(stderr, "FAIL: track_set followSystemVolume reply is missing\n");
+        ++failures;
+        return;
+    }
+    const auto* updated = find_track_named(set->at("result").at("tracks"), "Follow");
+    expect_equal(updated != nullptr && updated->at("followSystemVolume") == false, true,
+                 "track_set turns system volume follow off");
+}
+
 void session_rebuild_advances_revision_once() {
     const auto session_path = fs::temp_directory_path() /
                               ("roudamix-router-" +
@@ -257,6 +395,9 @@ int main(int argc, char** argv) {
     connection_snapshot_fixture(fixture_root / "connect.json");
     concurrent_commands_match_a_serial_sequence();
     session_rebuild_advances_revision_once();
+    app_track_defaults_to_unmonitored();
+    session_load_keeps_stored_monitor_routing();
+    track_set_follow_system_volume_round_trips();
     error_replies_carry_declared_codes();
     contract_error_declared_set_is_enforced();
     set_plugin_name_unknown_instance_fails_with_declared_code();

@@ -30,6 +30,7 @@ constexpr UINT WM_APP_TASK = WM_APP + 1;
 constexpr UINT WM_APP_QUIT = WM_APP + 2;
 constexpr UINT WM_APP_CAPTURE_ERR = WM_APP + 4;
 constexpr UINT WM_APP_LATENCY_CHANGED = WM_APP + 5;
+constexpr UINT WM_APP_SYSTEM_VOLUME = WM_APP + 6;
 // 退休圖定時回收(SetTimer):移除最後一個 plugin 實例後不必等下一次 mutation,
 // 舊圖（含 plugin shared_ptr → 載入的 module）逾時即釋放 → DLL 卸載、檔案解鎖。
 constexpr UINT kReapTimerId = 1;
@@ -179,6 +180,10 @@ LRESULT CALLBACK main_wnd_proc(HWND window, UINT message, WPARAM word_param,
     }
     if (message == WM_APP_CAPTURE_ERR) {
         g_router.handle_track_failed(static_cast<std::uint32_t>(word_param));
+        return 0;
+    }
+    if (message == WM_APP_SYSTEM_VOLUME) {
+        g_router.handle_system_volume_changed(static_cast<std::uint32_t>(word_param));
         return 0;
     }
     if (message == WM_APP_LATENCY_CHANGED) {
@@ -362,6 +367,9 @@ int main() {
     g_router.set_editor_command_target(g_main_hwnd);
     g_router.set_capture_failed_callback([](std::uint32_t track_id) {
         PostMessageW(g_main_hwnd, WM_APP_CAPTURE_ERR, track_id, 0);
+    });
+    g_router.set_system_volume_changed_callback([](std::uint32_t track_id) {
+        PostMessageW(g_main_hwnd, WM_APP_SYSTEM_VOLUME, track_id, 0);
     });
     g_router.set_latency_changed_callback(
         [](std::uint32_t instance_id, bool monitor_shadow) {

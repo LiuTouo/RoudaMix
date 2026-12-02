@@ -1050,6 +1050,9 @@
                 },
                 "mute": {
                   "type": "boolean"
+                },
+                "followSystemVolume": {
+                  "type": "boolean"
                 }
               }
             }

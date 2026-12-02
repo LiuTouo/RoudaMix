@@ -1009,6 +1009,36 @@ int main() {
         CHECK(g2.tracks()[0].chain[0].name == "客製");
     }
 
+    // 17. followSystemVolume:新軌預設跟隨(監聽開)、串流不套;存檔寫出檔位值;
+    //     舊檔無此欄位 = 預設 true,不 fail。
+    {
+        const auto f17 = tmp / "follow-volume.rmsession";
+        rmx::AudioEngine v;
+        std::uint32_t app = 0, mic = 0;
+        CHECK(!v.track_add(rmx::TrackKind::kApp, "Music", 0, app));
+        CHECK(!v.track_add(rmx::TrackKind::kAudio, "Mic", 0, mic));
+        CHECK(track_by_id(v, app).follow_system_volume);
+        CHECK(track_by_id(v, mic).follow_system_volume);
+        CHECK(!v.track_set(app, std::nullopt, std::nullopt, std::nullopt, std::nullopt, false));
+        CHECK(!track_by_id(v, app).follow_system_volume);
+        CHECK(!rmx::session::save(v, f17));
+        auto saved = nlohmann::json::parse(read_text(f17));
+        CHECK(saved["tracks"][0]["followSystemVolume"] == false);
+        CHECK(saved["tracks"][1]["followSystemVolume"] == true);
+
+        rmx::AudioEngine re;
+        nlohmann::json applied;
+        CHECK(!rmx::session::load(re, f17, applied));
+        CHECK(!re.tracks()[0].follow_system_volume);
+        CHECK(re.tracks()[1].follow_system_volume);
+
+        for (auto& track : saved["tracks"]) track.erase("followSystemVolume");
+        write_text(f17, saved.dump().c_str());
+        rmx::AudioEngine legacy;
+        CHECK(!rmx::session::load(legacy, f17, applied));
+        for (const auto& track : legacy.tracks()) CHECK(track.follow_system_volume);
+    }
+
     std::filesystem::remove_all(tmp);
     std::printf("session_test PASSED\n");
     return 0;

@@ -59,7 +59,10 @@
             "mute": false,
             "plugins": [],
             "metered": true,
-            "error": null
+            "error": null,
+            "followSystemVolume": true,
+            "systemVolumeGain": 1.0,
+            "systemVolumeAvailable": null
           }
         ],
         "error": null
@@ -87,7 +90,10 @@
             "mute": false,
             "plugins": [],
             "metered": true,
-            "error": null
+            "error": null,
+            "followSystemVolume": true,
+            "systemVolumeGain": 1.0,
+            "systemVolumeAvailable": null
           }
         ]
       }

@@ -4,6 +4,8 @@
 
 #include "protocol.hpp"
 
+#include "app_capture.hpp"
+
 namespace rmx::session {
 
 namespace {
@@ -104,6 +106,12 @@ static nlohmann::json tracks_json_with_strips(const AudioEngine& engine,
         if (track_error.empty() && track.source.type == TrackSource::kAsioIn &&
             engine.in_wasapi_master())
             track_error = "ASIO input unavailable (no ASIO device); track is silent";
+        float volume_gain = 1.0F;
+        nlohmann::json volume_available = nullptr;
+        if (track.capture != nullptr) {
+            volume_gain = track.capture->system_gain();
+            volume_available = track.capture->system_gain_ok();
+        }
         tracks.push_back({
             {"trackId", track.track_id},
             {"kind", track_kind_str(track.kind)},
@@ -117,6 +125,9 @@ static nlohmann::json tracks_json_with_strips(const AudioEngine& engine,
             {"output", output_to_status_json(track.output)},
             {"gain", track.gain},
             {"mute", track.mute},
+            {"followSystemVolume", track.follow_system_volume},
+            {"systemVolumeGain", volume_gain},
+            {"systemVolumeAvailable", volume_available},
             {"plugins", std::move(plugins)},
             {"metered", metered},
             {"error", track_error.empty() ? nlohmann::json(nullptr)

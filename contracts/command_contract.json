@@ -412,7 +412,8 @@
           "name": { "type": "string" },
           "color": { "$ref": "#/definitions/u32" },
           "gain": { "type": "number", "minimum": 0, "maximum": 4 },
-          "mute": { "type": "boolean" }
+          "mute": { "type": "boolean" },
+          "followSystemVolume": { "type": "boolean" }
         }
       },
       "result": {

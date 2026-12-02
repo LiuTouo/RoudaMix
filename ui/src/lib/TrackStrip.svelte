@@ -309,6 +309,10 @@
       : [],
   );
   const sysLabel = (t: Track) => (t.systemRole === "monitor" ? "監聽" : "串流");
+  const appMonitorWarned = $derived(
+    track.kind === "app" &&
+      shownDests.includes(tracks.find((t) => t.systemRole === "monitor")?.trackId ?? -1),
+  );
 
   /** 側鏈來源(fx 軌):與 dests 同款的本地疊加 + latest-wins;
    *  engine 回報的是 fx 軌的來源清單(status tracks[].sidechain) */
@@ -446,6 +450,13 @@
     err = "";
     mq.run(mutKey.track(track.trackId), "mute", () =>
       engineCommand("track_set", { trackId: track.trackId, mute }),
+    );
+  }
+
+  function setFollowSystemVolume(followSystemVolume: boolean) {
+    err = "";
+    mq.run(mutKey.track(track.trackId), "followVolume", () =>
+      engineCommand("track_set", { trackId: track.trackId, followSystemVolume }),
     );
   }
 
@@ -1136,6 +1147,21 @@
           <span>{sys.systemRole === 'monitor' ? 'MON' : 'STR'}</span>
         </label>
       {/each}
+      {#if track.kind === "app"}
+        <label class="sys-dest">
+          <input type="checkbox" class="follow-volume" checked={track.followSystemVolume ?? true}
+            onchange={(e) => setFollowSystemVolume(e.currentTarget.checked)}
+            aria-label="{track.name} 監聽跟隨 Windows 系統音量"
+            data-tooltip="監聽乘上 Windows 主音量 × 此 app 音量（現在 {Math.round((track.systemVolumeGain ?? 1) * 100)}%）；串流與錄音不受影響。" />
+          <span>跟隨音量</span>
+        </label>
+        {#if (track.followSystemVolume ?? true) && track.systemVolumeAvailable === false}
+          <span class="follow-off"
+            data-tooltip="讀不到系統音量（app session 未出現或 COM 失敗），目前以原始電平輸出。"
+            >未跟隨</span
+          >
+        {/if}
+      {/if}
     {:else if track.kind === "fx"}
       <span class="lbl">側鏈</span>
       <DestinationSelect trackId={track.trackId} trackName={track.name}
@@ -1159,6 +1185,11 @@
       </label>
     {/if}
   </div>
+  {#if appMonitorWarned}
+    <p class="monitor-warn" role="note">
+      來源 app 已在該裝置直接出聲，同時監聽會因延遲差產生梳狀濾波。
+    </p>
+  {/if}
   <!-- Processing Row:VST 展開/收合入口(整列可點;Routing 下方、Mute/Bypass 上方) -->
   <button
     type="button"
@@ -1809,6 +1840,7 @@
     border-radius: var(--flat-radius);
   }
   .sys-dest:hover { background: var(--bg-raised); }
+  .follow-off { color: var(--text-dim); font-size: 11px; white-space: nowrap; }
   .sys-dest input { flex: none; margin: 0; width: 14px; height: 14px; accent-color: var(--accent); }
   .sys-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
   /* 低延遲勾選框(輸出軌):勾 = Low Latency,不勾 = Full PDC */
@@ -2193,6 +2225,13 @@
     font-size: 11px;
     margin: 0;
     padding-bottom: 6px;
+  }
+  .monitor-warn {
+    color: var(--text-dim);
+    font-size: 11px;
+    line-height: 1.4;
+    margin: 0;
+    padding: 0 2px 6px;
   }
   .gaintip {
     position: fixed;

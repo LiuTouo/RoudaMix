@@ -260,6 +260,7 @@ nlohmann::json serialize(const AudioEngine& engine,
             {"output", output_to_json(t.output)},
             {"gain", t.gain},
             {"mute", t.mute},
+            {"followSystemVolume", t.follow_system_volume},
             {"plugins", plugins},
         });
     }
@@ -515,6 +516,10 @@ std::optional<Failure> load(AudioEngine& engine, const std::filesystem::path& fi
                 st["mute"].is_boolean())
                 (void)engine.track_set(new_id, std::nullopt, std::nullopt,
                                        st["gain"].get<float>(), st["mute"].get<bool>());
+            if (st.contains("followSystemVolume") && st["followSystemVolume"].is_boolean())
+                (void)engine.track_set(new_id, std::nullopt, std::nullopt, std::nullopt,
+                                       std::nullopt,
+                                       st["followSystemVolume"].get<bool>());
 
             // plugins:best-effort——module 消失/壞檔/worker 不在 = 原位置保留
             // placeholder(metadata/params/bypass 全存),不參與 DSP;載入走與手動

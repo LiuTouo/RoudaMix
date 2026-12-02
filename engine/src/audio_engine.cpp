@@ -59,8 +59,8 @@ inline void meter_band(MeterAccumulator& m, std::size_t strip, const float* l,
     m.accumulate(strip, pl, pr, sl, sr, n);
 }
 // dest summing:dst += src(RT 內聯熱迴圈)
-inline void bus_add(float* dst, const float* src, std::uint32_t n) noexcept {
-    for (std::uint32_t i = 0; i < n; ++i) dst[i] += src[i];
+inline void bus_add(float* dst, const float* src, std::uint32_t n, float gain = 1.0F) noexcept {
+    for (std::uint32_t i = 0; i < n; ++i) dst[i] += src[i] * gain;
 }
 
 RoutePlan route_plan_for_tracks(const std::vector<TrackNode>& tracks,
@@ -1465,7 +1465,8 @@ std::optional<Failure> AudioEngine::track_remove(std::uint32_t track_id) {
 std::optional<Failure> AudioEngine::track_set(std::uint32_t track_id, std::optional<std::string> name,
                                               std::optional<std::uint32_t> color,
                                               std::optional<float> gain,
-                                              std::optional<bool> mute) {
+                                              std::optional<bool> mute,
+                                              std::optional<bool> follow_system_volume) {
     TrackNode* t = find_track_mut(track_id);
     if (t == nullptr)
         return failure(Err::kBadCommand, "unknown trackId " + std::to_string(track_id));
@@ -1477,6 +1478,7 @@ std::optional<Failure> AudioEngine::track_set(std::uint32_t track_id, std::optio
         t->gain = *gain;
     }
     if (mute) t->mute = *mute;
+    if (follow_system_volume) t->follow_system_volume = *follow_system_volume;
     swap_graph();
     return std::nullopt;
 }
@@ -1617,9 +1619,14 @@ std::optional<Failure> AudioEngine::ensure_capture(TrackNode& t, std::uint32_t d
         return failure(Err::kAppNotFound, t.track_error);
     }
     Failure pump_failure{};
-    auto cap = AppCapture::create(pid, dst_rate, [this, tid = t.track_id] {
-        if (capture_failed_cb_) capture_failed_cb_(tid);
-    }, pump_failure);
+    auto cap = AppCapture::create(pid, dst_rate,
+                                  [this, tid = t.track_id] {
+                                      if (capture_failed_cb_) capture_failed_cb_(tid);
+                                  },
+                                  [this, tid = t.track_id] {
+                                      if (system_volume_cb_) system_volume_cb_(tid);
+                                  },
+                                  pump_failure);
     if (cap == nullptr) {
         t.track_error = pump_failure.message;
         return pump_failure;  // pump 自己分類(unsupported_windows)
@@ -2811,6 +2818,9 @@ void AudioEngine::process(const AudioBlock& block) noexcept {
 
         if (n.track_strip != kNoStrip) meter_band(meters_, n.track_strip, cur_l, cur_r, frames);
 
+        const float follow_gain =
+            n.follow_system_volume && n.capture != nullptr ? n.capture->system_gain() : 1.0F;
+
         // 目的地多選 = 加總
         for (std::size_t route = 0; route < route_plan.sends.size(); ++route) {
             const auto& send = route_plan.sends[route];
@@ -2826,15 +2836,17 @@ void AudioEngine::process(const AudioBlock& block) noexcept {
                 send.monitor_bus == RouteBus::kPrimary ? cur_l : monitor_l;
             const float* sent_monitor_r =
                 send.monitor_bus == RouteBus::kPrimary ? cur_r : monitor_r;
+            const float primary_gain =
+                dst.system_role == SystemRole::kMonitor ? follow_gain : 1.0F;
             if (route < n.dest_pdc.size() && n.dest_pdc[route] != nullptr)
                 n.dest_pdc[route]->process_add(primary_l, primary_r, dst.buf->in[0],
                                                dst.buf->in[1], frames);
             else {
-                bus_add(dst.buf->in[0], primary_l, frames);
-                bus_add(dst.buf->in[1], primary_r, frames);
+                bus_add(dst.buf->in[0], primary_l, frames, primary_gain);
+                bus_add(dst.buf->in[1], primary_r, frames, primary_gain);
             }
-            bus_add(dst.buf->monitor_in[0], sent_monitor_l, frames);
-            bus_add(dst.buf->monitor_in[1], sent_monitor_r, frames);
+            bus_add(dst.buf->monitor_in[0], sent_monitor_l, frames, follow_gain);
+            bus_add(dst.buf->monitor_in[1], sent_monitor_r, frames, follow_gain);
         }
 
         // 側鏈 send:post-fader tap 直入 dest 的 sc bus(只 primary;monitor

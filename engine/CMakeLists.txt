@@ -255,6 +255,13 @@ if(MSVC)
 endif()
 add_test(NAME pdc_delay_line COMMAND pdc_delay_line_test)
 
+add_executable(system_volume_test tests/system_volume_test.cpp)
+target_include_directories(system_volume_test PRIVATE src)
+if(MSVC)
+    target_compile_options(system_volume_test PRIVATE /W4 /utf-8)
+endif()
+add_test(NAME system_volume COMMAND system_volume_test)
+
 add_executable(rt_crossfade_test tests/rt_crossfade_test.cpp src/rt_crossfade.cpp)
 target_include_directories(rt_crossfade_test PRIVATE src)
 if(MSVC)
