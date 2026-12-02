@@ -611,11 +611,12 @@ std::optional<Failure> AudioEngine::start(const std::string& device_key,
         if (!clock_->start(err))
             return failure(Err::kDeviceOpenFailed,
                            std::string("wasapi start failed: ") + err);
-        // liveness 輪詢:callback 一前進即過(20ms 步進,600ms 預算)。
-        // Start 體感 600ms → ~1-2 個 buffer 週期;死流(600ms 內零 callback)
-        // 維持原判失敗與錯誤訊息。
-        for (int i = 0; i < 30 && clock_->callbacks() == callbacks_before; ++i)
-            Sleep(20);
+        // liveness 輪詢:callback 一前進即過(5ms 步進,80ms 預算)。
+        // 死流(80ms 內零 callback)維持原判失敗與錯誤訊息。
+        // shortcut: 慢驅動在冷啟動可能超過 80ms 才給第一個 callback,被誤判為
+        // 死流時把 16/5 還原成 30/20(600ms 預算)。
+        for (int i = 0; i < 16 && clock_->callbacks() == callbacks_before; ++i)
+            Sleep(5);
         if (clock_->callbacks() == callbacks_before || !clock_->running())
             return failure(Err::kDeviceOpenFailed,
                            "wasapi render stream did not deliver callbacks at " +
@@ -626,10 +627,11 @@ std::optional<Failure> AudioEngine::start(const std::string& device_key,
             return failure(Err::kDeviceOpenFailed,
                            std::string("ASIO start failed after rack ready: ") + err);
         // SSL 這類 driver:start() 回 OK 但硬體時脈沒換時 callback 從不來(死流)。
-        // liveness 輪詢(20ms 步進,600ms 預算):callback 一前進即過,Start
-        // 體感 600ms → ~1-2 個 buffer 週期;死流維持原判失敗與引導訊息。
-        for (int i = 0; i < 30 && device_.callbacks() == callbacks_before; ++i)
-            Sleep(20);
+        // liveness 輪詢(5ms 步進,80ms 預算):callback 一前進即過,死流維持
+        // 原判失敗與引導訊息。
+        // shortcut: 慢驅動冷啟動可能被誤判為死流,還原成 30/20(600ms 預算)。
+        for (int i = 0; i < 16 && device_.callbacks() == callbacks_before; ++i)
+            Sleep(5);
         if (device_.callbacks() == callbacks_before)
             return failure(Err::kDeviceOpenFailed,
                            "driver did not deliver audio callbacks at " + std::to_string(rate) +
@@ -661,6 +663,8 @@ std::optional<Failure> AudioEngine::start(const std::string& device_key,
             auto next = clock::now();
             while (!exiting_.load(std::memory_order_acquire)) {
                 next += std::chrono::milliseconds(33);  // ~30Hz
+                // 落後超過 100ms(系統睡眠/長 stall)就重設基準,不吃追趕式全速輪詢
+                if (next + std::chrono::milliseconds(100) < clock::now()) next = clock::now();
                 std::this_thread::sleep_until(next);
                 // reader 門閂:整個遍歷 + publish 期間擋退休回收(#15)
                 GraphReadGuard guard(*this);

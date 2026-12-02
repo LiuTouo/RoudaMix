@@ -163,33 +163,22 @@ HFONT mono_font() {
     return scaled_font(f, 11, L"Consolas");
 }
 
-// 背景 process 無權 SetForegroundWindow 搶焦點:借目前前景視窗 thread 的
-// input queue(AttachThreadInput)取得許可;沒有前景視窗時直接呼叫即可
+// 背景 process 無權 SetForegroundWindow 搶焦點,失敗就退 FlashWindowEx 提示
 void foreground_window(HWND wnd) noexcept {
-    // 最佳努力帶前景。**不能在主 thread 直接做**:AttachThreadInput /
-    // SetForegroundWindow 內部有跨 thread sync send,對方 thread 半死時會把
-    // main 的 message loop 卡住(probe 實測過)。dance 丟 helper thread ——
-    // attach 對象必須是「呼叫 SetForegroundWindow 的 thread」= helper 自己
-    // (在主 thread 捕捉 tid 會 attach 錯邊,helper 沒接到 input queue 權限)。
-    // 窗先滅/tid 已死 = 呼叫無效返回,不卡。
-    // **重試上限 3**:正常路徑(使用者剛在 UI 點開,attach 前景 thread 後第
-    // 一次就成了;失敗也在第 2~3 次內定局)。probe 實測對上不讓路的系統件
-    // 時,20 次 x 50ms 的 attach/SetForeground 循環 = 開窗後整整 1 秒的
-    // caption/佇列抖動(瘋狂閃爍的下半場)。拿不到前景就停手:編輯器仍在
-    // 最上層看得見,使用者點一下即可,不值得用閃爍換。
+    // 最佳努力帶前景。**不能在主 thread 直接做**:SetForegroundWindow 內部
+    // 有跨 thread sync send,對方 thread 半死時會把 main 的 message loop 卡住
+    // (probe 實測過)。dance 丟 helper thread,窗先滅 = 呼叫無效返回,不卡。
+    // 單次嘗試:失敗(系統前景鎖不讓路)就 FlashWindowEx 讓使用者在工作列看到,
+    // 不再重試 —— 重試只換到 caption/佇列抖動,不值得。
     std::thread([wnd] {
-        for (int i = 0; i < 3; ++i) {
-            if (!IsWindow(wnd)) return;  // 窗已關:dance 立即停,不留死 hwnd 重試
-            if (GetForegroundWindow() == wnd) break;
-            const HWND fg = GetForegroundWindow();
-            const DWORD fg_tid = fg != nullptr ? GetWindowThreadProcessId(fg, nullptr) : 0;
-            const DWORD my_tid = GetCurrentThreadId();
-            if (fg_tid != 0 && fg_tid != my_tid) AttachThreadInput(my_tid, fg_tid, TRUE);
-            const BOOL ok = SetForegroundWindow(wnd);
-            if (fg_tid != 0 && fg_tid != my_tid) AttachThreadInput(my_tid, fg_tid, FALSE);
-            if (ok) break;
-            Sleep(80);  // 被拒(對方 thread 忙/沒 pump)→ 等一輪再試,共 ~160ms
-        }
+        if (!IsWindow(wnd)) return;
+        if (GetForegroundWindow() == wnd) return;
+        if (SetForegroundWindow(wnd)) return;
+        FLASHWINFO fi{};
+        fi.cbSize = sizeof(fi);
+        fi.hwnd = wnd;
+        fi.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+        FlashWindowEx(&fi);
     }).detach();
 }
 
