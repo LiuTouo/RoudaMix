@@ -1,6 +1,6 @@
 //! engine exe 尋找 + spawn 進 kill-on-close job — UI 退出(含 crash)= engine 跟著結束。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -69,31 +69,48 @@ fn kill_on_close_job() -> Option<isize> {
     }
 }
 
-fn candidates() -> Vec<PathBuf> {
+/// dev 候選只在 debug build 存在:release 版的 dev 路徑是編譯機上的絕對路徑,
+/// 若該目錄還在就永遠贏過安裝目錄(2026-12-02 regression)。
+fn engine_candidates(
+    debug_build: bool,
+    exe_dir: Option<&Path>,
+    manifest_dir: &Path,
+) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    // dev 覆寫僅限 debug build:release 版接受 env 覆寫 = 同 user 自傷面
-    // (稽核 run-1 hardening)。debug 下 cargo 與手動驗證仍可用。
-    if cfg!(debug_assertions) {
-        if let Ok(p) = std::env::var("ROUDAMIX_ENGINE_EXE") {
-            v.push(PathBuf::from(p));
-        }
+    if debug_build {
+        v.push(manifest_dir.join("../engine/build/Release/roudamix-engine.exe"));
     }
-    // dev:workspace 內 engine build 輸出
-    v.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../engine/build/Release/roudamix-engine.exe"),
-    );
-    // prod:安裝包內與 app exe 同目錄
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            v.push(dir.join("roudamix-engine.exe"));
-        }
+    if let Some(dir) = exe_dir {
+        v.push(dir.join("roudamix-engine.exe"));
     }
     v
 }
 
+fn candidates() -> Vec<PathBuf> {
+    // dev 覆寫僅限 debug build:release 版接受 env 覆寫 = 同 user 自傷面
+    // (稽核 run-1 hardening)。debug 下 cargo 與手動驗證仍可用。
+    let override_path = match cfg!(debug_assertions) {
+        true => std::env::var("ROUDAMIX_ENGINE_EXE").ok().map(PathBuf::from),
+        false => None,
+    };
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let mut v: Vec<PathBuf> = override_path.into_iter().collect();
+    v.extend(engine_candidates(
+        cfg!(debug_assertions),
+        exe_dir.as_deref(),
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+    ));
+    v
+}
+
 pub fn engine_exe_path() -> Option<PathBuf> {
-    candidates().into_iter().find(|p| p.is_file())
+    resolve_engine_exe(candidates())
+}
+
+fn resolve_engine_exe(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 pub fn spawn_supervised(app: &AppHandle, ipc: &crate::protocol::IpcChannel) -> std::io::Result<()> {
@@ -125,4 +142,81 @@ pub fn spawn_supervised(app: &AppHandle, ipc: &crate::protocol::IpcChannel) -> s
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("roudamix-spawn-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    }
+
+    fn dev_exe(repo: &Path) -> PathBuf {
+        repo.join("../engine/build/Release/roudamix-engine.exe")
+    }
+
+    #[test]
+    fn release_ignores_dev_tree_even_when_both_exist() {
+        let root = scratch("release-both");
+        let install = root.join("install");
+        let repo = root.join("repo");
+        touch(&install.join("roudamix-engine.exe"));
+        touch(&dev_exe(&repo));
+        let found = resolve_engine_exe(engine_candidates(false, Some(&install), &repo));
+        assert_eq!(found, Some(install.join("roudamix-engine.exe")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn release_candidates_only_reference_install_dir() {
+        let install = Path::new("C:/Program Files/RoudaMix");
+        let repo = Path::new("D:/src/rouda/engine-path/src-tauri");
+        assert_eq!(
+            engine_candidates(false, Some(install), repo),
+            vec![install.join("roudamix-engine.exe")]
+        );
+    }
+
+    #[test]
+    fn debug_prefers_dev_tree_over_install_dir() {
+        let root = scratch("debug-both");
+        let install = root.join("install");
+        let repo = root.join("repo");
+        touch(&install.join("roudamix-engine.exe"));
+        touch(&dev_exe(&repo));
+        let found = resolve_engine_exe(engine_candidates(true, Some(&install), &repo));
+        assert_eq!(found, Some(dev_exe(&repo)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn debug_falls_back_to_install_dir_without_dev_build() {
+        let root = scratch("debug-fallback");
+        let install = root.join("install");
+        let repo = root.join("repo");
+        touch(&install.join("roudamix-engine.exe"));
+        let found = resolve_engine_exe(engine_candidates(true, Some(&install), &repo));
+        assert_eq!(found, Some(install.join("roudamix-engine.exe")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn missing_exe_resolves_to_none() {
+        let root = scratch("missing");
+        assert_eq!(
+            resolve_engine_exe(engine_candidates(false, Some(&root), &root)),
+            None
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
