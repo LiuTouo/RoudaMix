@@ -49,6 +49,7 @@ export type AppSettings = {
   closeBehavior?: "tray" | "exit" | null;
   /** 僅由 Windows 登入自動啟動時，讓主視窗保持在系統匣。 */
   startMinimizedOnAutostart: boolean;
+  /** 啟動時自動更新(檢查→下載→安裝→重啟)；關閉時不檢查。缺欄位 = true。 */
   checkUpdatesOnStartup?: boolean;
   /** RoudaMix 介面與 VST 視窗工具列縮放百分比(75–150)，舊設定預設 100。 */
   uiScale?: number;

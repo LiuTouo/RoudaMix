@@ -51,6 +51,7 @@ pub struct Settings {
     pub close_behavior: Option<CloseBehavior>,
     /// 僅由 Windows 登入自動啟動時，讓主視窗保持隱藏並常駐系統匣。
     pub start_minimized_on_autostart: bool,
+    /// 啟動時自動更新(檢查→下載→安裝→重啟)；false = 啟動不檢查。
     pub check_updates_on_startup: bool,
     /// RoudaMix 介面與 VST 視窗工具列縮放百分比(75–150)，不縮放插件內容。
     pub ui_scale: u32,

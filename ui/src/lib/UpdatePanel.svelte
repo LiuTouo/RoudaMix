@@ -23,6 +23,7 @@
   let error = $state("");
   let update = $state<ReleaseUpdate | null>(null);
   let portable = $state(true);  // 預設保守:未知時顯示瀏覽器下載(不會誤觸 NSIS 更新)
+  let updaterReady = $state(false);
   // 立即更新狀態機:idle → checking → downloading(進度) → installing → error
   let installPhase = $state<"idle" | "checking" | "downloading" | "installing" | "error">("idle");
   let downloadProgress = $state("");
@@ -46,21 +47,12 @@
     return `${(downloaded / 1048576).toFixed(1)} MB`;
   }
 
-  async function installUpdate() {
-    if (installPhase !== "idle") return;
-    installPhase = "checking";
-    error = "";
+  async function downloadAndInstall(latest: Update) {
+    installPhase = "downloading";
+    downloadedBytes = 0;
+    totalBytes = 0;
     downloadProgress = "";
     try {
-      const latest = await checkPluginUpdate();
-      if (!latest) {
-        message = "目前已是最新版本";
-        installPhase = "idle";
-        return;
-      }
-      installPhase = "downloading";
-      downloadedBytes = 0;
-      totalBytes = 0;
       await latest.downloadAndInstall((event) => {
         if (event.event === "Started") {
           totalBytes = event.data.contentLength ?? 0;
@@ -78,7 +70,53 @@
     } catch (reason) {
       if (disposed) return;
       installPhase = "error";
+      message = "更新失敗";
       error = reason instanceof Error ? reason.message : String(reason);
+    }
+  }
+
+  async function installUpdate() {
+    if (installPhase !== "idle") return;
+    installPhase = "checking";
+    error = "";
+    downloadProgress = "";
+    try {
+      const latest = await checkPluginUpdate();
+      if (!latest) {
+        message = "目前已是最新版本";
+        installPhase = "idle";
+        return;
+      }
+      await downloadAndInstall(latest);
+    } catch (reason) {
+      if (disposed) return;
+      installPhase = "error";
+      error = reason instanceof Error ? reason.message : String(reason);
+    }
+  }
+
+  /** 啟動自動更新:檢查 → 有新版直接下載安裝(Windows NSIS /R 自動重啟)。 */
+  async function autoUpdate() {
+    checking = true;
+    error = "";
+    update = null;
+    message = "正在檢查更新…";
+    try {
+      const latest = await checkPluginUpdate();
+      if (disposed) return;
+      if (!latest) {
+        message = "目前已是最新版本";
+        return;
+      }
+      update = { version: latest.version, available: true };
+      message = `有新版本 v${latest.version}，正在下載…`;
+      await downloadAndInstall(latest);
+    } catch (reason) {
+      if (disposed) return;
+      message = "檢查更新失敗";
+      error = reason instanceof Error ? reason.message : String(reason);
+    } finally {
+      checking = false;
     }
   }
 
@@ -128,9 +166,10 @@
   }
 
   $effect(() => {
-    if (!startupHandled && autoCheck !== undefined && version) {
+    if (!startupHandled && updaterReady && autoCheck !== undefined && version) {
       startupHandled = true;
-      if (autoCheck) void check(true);
+      // 便攜版沒有 NSIS 安裝器:只檢查並提示瀏覽器下載。
+      if (autoCheck) void (portable ? check(true) : autoUpdate());
     }
   });
 
@@ -147,7 +186,8 @@
     void loadVersion().catch(() => { error = "無法讀取版本"; });
     invoke<{ portable: boolean }>("updater_state").then(
       (state) => { portable = state.portable; },
-    ).catch(() => { /* 維持保守預設:走瀏覽器下載 */ });
+    ).catch(() => { /* 維持保守預設:走瀏覽器下載 */ })
+      .finally(() => { updaterReady = true; });
     return () => { disposed = true; unlisten?.(); };
   });
 </script>
@@ -198,7 +238,9 @@
       <label
         class="setrow-name"
         for="autocheck"
-        data-tooltip="啟動時背景檢查。">自動檢查更新</label
+        data-tooltip={portable
+          ? "便攜版：啟動時檢查更新並提示下載。"
+          : "啟動時自動檢查、下載、安裝並重啟。"}>自動更新</label
       >
     </div>
     <div class="setrow-ctrl">

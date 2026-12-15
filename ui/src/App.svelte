@@ -1951,7 +1951,7 @@
       return true;
     }
     appSettings.checkUpdatesOnStartup = previous;
-    addNotice("error", "自動檢查更新偏好儲存失敗");
+    addNotice("error", "自動更新偏好儲存失敗");
     return false;
   }
 

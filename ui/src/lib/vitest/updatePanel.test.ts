@@ -48,6 +48,7 @@ it("關閉啟動檢查後，仍可由系統匣開啟關於或手動檢查", asyn
   const props = show(false);
   await settle();
   expect(mocks.check).not.toHaveBeenCalled();
+  expect(mocks.pluginCheck).not.toHaveBeenCalled();
   const handler = mocks.listen.mock.calls[0][1];
   handler({ payload: false });
   expect(props.onShow).toHaveBeenCalledTimes(1);
@@ -82,6 +83,21 @@ it("設定寫入失敗時還原勾選狀態", async () => {
   await settle();
   expect(preference).toHaveBeenCalledWith(true);
   expect(input.checked).toBe(false);
+});
+it("安裝版啟動自動更新：檢查後直接下載安裝並顯示進度", async () => {
+  mocks.pluginCheck.mockResolvedValueOnce({
+    version: "0.1.2",
+    downloadAndInstall: (onEvent: (event: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => void) => {
+      onEvent({ event: "Started", data: { contentLength: 200 } });
+      onEvent({ event: "Progress", data: { chunkLength: 100 } });
+      onEvent({ event: "Finished" });
+      return Promise.resolve();
+    },
+  });
+  show(true);
+  await settle();
+  expect(mocks.pluginCheck).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain("更新完成");
 });
 it("安裝版顯示立即更新，走 plugin 下載並回報進度", async () => {
   show(false);
